@@ -48,6 +48,8 @@ services:
 
   worker_a1:
     build: ./worker_a
+    ports:
+      - "50051:50051"
   worker_a2:
     build: ./worker_a
   worker_a3:

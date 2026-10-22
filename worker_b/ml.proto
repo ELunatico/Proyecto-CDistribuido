@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package ml;
+
+option go_package = "./pb";
+
+service MLWorker {
+  rpc Entrenar (ParametrosRequest) returns (ResultadoResponse);
+}
+
+message ParametrosRequest {
+  double tasa_aprendizaje = 1;
+  int32 profundidad = 2;
+}
+
+message ResultadoResponse {
+  double precision_final = 1;
+  string worker_id = 2;
+}

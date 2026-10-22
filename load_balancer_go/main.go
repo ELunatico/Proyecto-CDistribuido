@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
+	"time"
+
+	pb "load_balancer/pb" // <-- AJUSTA "load_balancer" AL NOMBRE DE TU MÓDULO EN go.mod
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 type ConsulService struct {
@@ -14,6 +18,11 @@ type ConsulService struct {
 		Address string `json:"Address"`
 		Port    int    `json:"Port"`
 	} `json:"Service"`
+}
+
+type PeticionEntrenar struct {
+	TasaAprendizaje float64 `json:"tasa_aprendizaje"`
+	Profundidad     int32   `json:"profundidad"`
 }
 
 func getHealthyWorker() string {
@@ -31,25 +40,51 @@ func getHealthyWorker() string {
 	}
 
 	nodo := nodos[rand.Intn(len(nodos))]
-
-	return fmt.Sprintf("http://%s:%d", nodo.Service.Address, nodo.Service.Port)
+	return fmt.Sprintf("%s:%d", nodo.Service.Address, nodo.Service.Port)
 }
 
 func handlerBalanceador(w http.ResponseWriter, r *http.Request) {
-	workerURL := getHealthyWorker()
-	
-	if workerURL == "" {
-		http.Error(w, "No hay workers disponibles o Consul está caído", http.StatusServiceUnavailable)
+	workerAddr := getHealthyWorker()
+	if workerAddr == "" {
+		http.Error(w, "No hay workers gRPC disponibles en Consul", http.StatusServiceUnavailable)
 		return
 	}
 
-	urlDestino, _ := url.Parse(workerURL)
-	proxy := httputil.NewSingleHostReverseProxy(urlDestino)
-	proxy.ServeHTTP(w, r)
+	var reqData PeticionEntrenar
+	if err := json.NewDecoder(r.Body).Decode(&reqData); err != nil {
+		http.Error(w, "JSON inválido", http.StatusBadRequest)
+		return
+	}
+
+	conn, err := grpc.Dial(workerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		http.Error(w, "Error conectando por gRPC al worker", http.StatusInternalServerError)
+		return
+	}
+	defer conn.Close()
+
+	client := pb.NewMLWorkerClient(conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	grpcResp, err := client.Entrenar(ctx, &pb.ParametrosRequest{
+		TasaAprendizaje: reqData.TasaAprendizaje,
+		Profundidad:     reqData.Profundidad,
+	})
+	if err != nil {
+		http.Error(w, "Fallo en el entrenamiento gRPC: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"precision_final": grpcResp.PrecisionFinal,
+		"worker_id":       grpcResp.WorkerId,
+	})
 }
 
 func main() {
 	http.HandleFunc("/entrenar", handlerBalanceador)
-	fmt.Println("Load Balancer con Service Discovery Consul escuchando en 9000")
+	fmt.Println("Load Balancer (HTTP -> gRPC) con Consul escuchando en 9000...")
 	http.ListenAndServe(":9000", nil)
 }

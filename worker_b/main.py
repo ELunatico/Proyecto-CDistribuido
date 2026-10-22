@@ -1,19 +1,35 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
+from concurrent import futures
 import time
 import random
 import socket
+import signal
+import sys
 import requests
+import grpc
 
-app = FastAPI()
+import ml_pb2
+import ml_pb2_grpc
+
+from grpc_reflection.v1alpha import reflection
+from grpc_health.v1 import health
+from grpc_health.v1 import health_pb2
+from grpc_health.v1 import health_pb2_grpc
 
 CONSUL_URL = "http://consul:8500/v1/agent/service"
 SERVICE_NAME = "python-worker"
 HOSTNAME = socket.gethostname()
 IP_ADDRESS = socket.gethostbyname(HOSTNAME)
-PORT = 8000
+PORT = 50051
 
-@app.on_event("startup")
+class MLWorkerServicer(ml_pb2_grpc.MLWorkerServicer):
+    def Entrenar(self, request, context):
+        time.sleep(2)
+        precision_inventada = round(random.uniform(0.7, 0.99), 2)
+        return ml_pb2.ResultadoResponse(
+            precision_final=precision_inventada,
+            worker_id=HOSTNAME
+        )
+
 def registrar_en_consul():
     payload = {
         "ID": f"{SERVICE_NAME}-{HOSTNAME}",
@@ -21,38 +37,50 @@ def registrar_en_consul():
         "Address": IP_ADDRESS,
         "Port": PORT,
         "Check": {
-            "HTTP": f"http://{IP_ADDRESS}:{PORT}/health",
+            "GRPC": f"{IP_ADDRESS}:{PORT}",
+            "GRPCUseTLS": False,
             "Interval": "10s",
             "Timeout": "5s"
         }
     }
     try:
         requests.put(f"{CONSUL_URL}/register", json=payload)
-        print("Registrado en el Consul")
+        print(f"Worker {HOSTNAME} registrado en Consul (gRPC puerto {PORT})")
     except Exception as e:
-        print("Fallo al registrar en el Consul:", e)
+        print("Error registrando en Consul:", e)
 
-@app.on_event("shutdown")
-def borrar_de_consul():
+def borrar_de_consul(*args):
     try:
         requests.put(f"{CONSUL_URL}/deregister/{SERVICE_NAME}-{HOSTNAME}")
-        print("Borrado del Consul")
-    except Exception as e:
+        print("Borrado de Consul exitosamente")
+    except Exception:
         pass
+    sys.exit(0)
 
-@app.get("/health")
-def health_check():
-    return {"status": "ok", "worker": HOSTNAME}
+def serve():
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
+    
+    ml_pb2_grpc.add_MLWorkerServicer_to_server(MLWorkerServicer(), server)
 
-class Parametros(BaseModel):
-    tasa_aprendizaje: float
-    profundidad: int
+    health_servicer = health.HealthServicer()
+    health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
+    health_servicer.set("", health_pb2.HealthCheckResponse.SERVING)
 
-@app.post("/entrenar")
-def entrenar_modelo(params: Parametros):
-    time.sleep(2) 
-    precision_inventada = round(random.uniform(0.7, 0.99), 2)
-    return {
-        "precision_final": precision_inventada,
-        "worker_id": HOSTNAME
-    }
+    SERVICE_NAMES = (
+        ml_pb2.DESCRIPTOR.services_by_name['MLWorker'].full_name,
+        health_pb2.DESCRIPTOR.services_by_name['Health'].full_name,
+        reflection.SERVICE_NAME,
+    )
+    reflection.enable_server_reflection(SERVICE_NAMES, server)
+
+    server.add_insecure_port(f'[::]:{PORT}')
+    server.start()
+    
+    registrar_en_consul()
+    signal.signal(signal.SIGTERM, borrar_de_consul)
+    signal.signal(signal.SIGINT, borrar_de_consul)
+    
+    server.wait_for_termination()
+
+if __name__ == '__main__':
+    serve()
