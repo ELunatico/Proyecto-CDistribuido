@@ -2,11 +2,9 @@
 
 Este proyecto implementa una arquitectura distribuida de microservicios en contenedores Docker para la simulación y optimización concurrente de hiperparámetros en modelos de Machine Learning. El sistema integra **API Gateway / Reverse Proxy con Nginx**, **Service Discovery dinámico con HashiCorp Consul** y comunicación de alto rendimiento mediante **gRPC y Protocol Buffers (Protobuf)**.
 
-**Autor:** Emiliano Luna Casablanca
-
 ---
 
-## 🏗️ Arquitectura General del Sistema
+## Arquitectura General del Sistema
 
 El sistema opera en una red privada de contenedores dividida en capas claramente desacopladas:
 
@@ -37,7 +35,7 @@ El sistema opera en una red privada de contenedores dividida en capas claramente
 
 ---
 
-## 📋 Detalle de Implementaciones (Segundo Parcial)
+## Detalle de Implementaciones (Segundo Parcial)
 
 ### Actividad 1: Nginx como Reverse Proxy / Gateway y Load Balancer Básico
 - Se desplegó el contenedor `nginx_gateway` situado entre el frontend y el backend.
@@ -55,7 +53,7 @@ El sistema opera en una red privada de contenedores dividida en capas claramente
 
 ---
 
-## 🧪 Pruebas de Verificación con `grpcurl`
+## Pruebas de Verificación con `grpcurl`
 
 Con el servicio gRPC activo y exponiendo el puerto `50051`, se verificó la comunicación directa con los workers mediante `grpcurl` (utilizando la imagen oficial `fullstorydev/grpcurl`):
 
@@ -101,7 +99,7 @@ sudo docker run --rm --network host fullstorydev/grpcurl -plaintext -d '{"tasa_a
 
 ---
 
-## 🚀 Requisitos e Instrucciones de Despliegue
+## Requisitos e Instrucciones de Despliegue
 
 El proyecto cuenta con el script `setup.sh`, el cual verifica si `Docker` y `Docker Compose` están instalados en el sistema Linux; en caso de no encontrarlos, los descarga e instala automáticamente antes de construir y levantar toda la infraestructura.
 
@@ -115,14 +113,14 @@ El proyecto cuenta con el script `setup.sh`, el cual verifica si `Docker` y `Doc
    sudo bash setup.sh
    ```
 
-### 🔗 Enlaces de Acceso y Monitoreo Local
+### Enlaces de Acceso y Monitoreo Local
 - **Dashboard Principal (Nginx Gateway + Frontend):** `http://localhost`
 - **Panel de Control de Consul (Service Discovery & Health Checks):** `http://localhost:8500`
 - **Endpoint gRPC para pruebas directas (`grpcurl`):** `localhost:50051`
 
 ---
 
-## 🛠️ Stack Tecnológico
+## Stack Tecnológico
 - **Gateway y Proxy Inverso:** Nginx
 - **Service Discovery:** HashiCorp Consul
 - **Comunicación RPC:** gRPC & Protocol Buffers (`proto3`)

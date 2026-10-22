@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	pb "load_balancer/pb" // <-- AJUSTA "load_balancer" AL NOMBRE DE TU MÓDULO EN go.mod
+	pb "load_balancer/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -85,6 +85,6 @@ func handlerBalanceador(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	http.HandleFunc("/entrenar", handlerBalanceador)
-	fmt.Println("Load Balancer (HTTP -> gRPC) con Consul escuchando en 9000...")
+	fmt.Println("Load Balancer (HTTP -> gRPC) con Consul escuchando en 9000")
 	http.ListenAndServe(":9000", nil)
 }
