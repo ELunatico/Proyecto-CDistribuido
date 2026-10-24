@@ -1,15 +1,98 @@
 package controllers
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/segmentio/kafka-go"
 	"monolito-go/config"
 	"monolito-go/models"
 )
+
+type MensajeTarea struct {
+	TareaID         uint    `json:"tarea_id"`
+	TasaAprendizaje float64 `json:"tasa_aprendizaje"`
+	Profundidad     int32   `json:"profundidad"`
+}
+
+type MensajeResultado struct {
+	TareaID        uint    `json:"tarea_id"`
+	PrecisionFinal float64 `json:"precision_final"`
+	WorkerID       string  `json:"worker_id"`
+	Estado         string  `json:"estado"`
+}
+
+var (
+	kafkaWriter *kafka.Writer
+	once        sync.Once
+)
+
+func iniciarKafka() {
+	once.Do(func() {
+		for {
+			conn, err := kafka.Dial("tcp", "kafka:9092")
+			if err == nil {
+				_ = conn.CreateTopics(
+					kafka.TopicConfig{Topic: "tareas_entrenamiento", NumPartitions: 3, ReplicationFactor: 1},
+					kafka.TopicConfig{Topic: "resultados_entrenamiento", NumPartitions: 3, ReplicationFactor: 1},
+				)
+				conn.Close()
+				break
+			}
+			fmt.Println("Middleware esperando a Kafka")
+			time.Sleep(2 * time.Second)
+		}
+
+		kafkaWriter = &kafka.Writer{
+			Addr:     kafka.TCP("kafka:9092"),
+			Topic:    "tareas_entrenamiento",
+			Balancer: &kafka.LeastBytes{},
+		}
+
+		go escucharResultadosKafka()
+	})
+}
+
+func escucharResultadosKafka() {
+	reader := kafka.NewReader(kafka.ReaderConfig{
+		Brokers:  []string{"kafka:9092"},
+		Topic:    "resultados_entrenamiento",
+		GroupID:  "grupo-middleware",
+		MinBytes: 1,
+		MaxBytes: 10e6,
+	})
+
+	fmt.Println("Middleware escuchando a Kafka")
+
+	for {
+		msg, err := reader.ReadMessage(context.Background())
+		if err != nil {
+			time.Sleep(1 * time.Second)
+			continue
+		}
+
+		var res MensajeResultado
+		if err := json.Unmarshal(msg.Value, &res); err == nil {
+			workerNombre := res.WorkerID
+			if workerNombre == "" {
+				workerNombre = "Desconocido"
+			}
+
+			tareaActualizada := models.Hiperparametro{
+				Estado:         res.Estado,
+				PrecisionFinal: res.PrecisionFinal,
+				WorkerAsignado: workerNombre,
+			}
+
+			config.DB.Model(&models.Hiperparametro{}).Where("id = ?", res.TareaID).Updates(tareaActualizada)
+		}
+	}
+}
 
 func VerDashboard(c *gin.Context) {
 	var resultados []models.Hiperparametro
@@ -18,67 +101,34 @@ func VerDashboard(c *gin.Context) {
 }
 
 func IniciarOptimizacion(c *gin.Context) {
-	canal := make(chan models.Hiperparametro, 9)
+	iniciarKafka()
 
 	for i := 1; i <= 9; i++ {
 		tarea := models.Hiperparametro{
-			Estado: "Procesando",
+			TasaAprendizaje:  0.01,
+			ProfundidadArbol: 5,
+			Estimadores:      100,
+			Estado:           "Procesando",
 		}
 		config.DB.Create(&tarea)
 
-		go enviarAWorker(int(tarea.ID), canal)
+		go func(id uint) {
+			evento := MensajeTarea{
+				TareaID:         id,
+				TasaAprendizaje: 0.01,
+				Profundidad:     5,
+			}
+			bytesEvento, _ := json.Marshal(evento)
+
+			err := kafkaWriter.WriteMessages(context.Background(), kafka.Message{
+				Value: bytesEvento,
+			})
+			if err != nil {
+				fmt.Println("Error enviando tarea a Kafka:", err)
+				config.DB.Model(&models.Hiperparametro{}).Where("id = ?", id).Update("estado", "Error")
+			}
+		}(tarea.ID)
 	}
 
-	go func() {
-		for i := 1; i <= 9; i++ {
-			resultado := <-canal
-			config.DB.Model(&models.Hiperparametro{}).Where("id = ?", resultado.ID).Updates(resultado)
-		}
-	}()
-
-	c.JSON(200, gin.H{"mensaje": "tareas en proceso, revisa la tabla en unos segundos"})
-}
-
-func enviarAWorker(id int, canal chan models.Hiperparametro) {
-	datos := map[string]interface{}{
-		"tasa_aprendizaje": 0.01,
-		"profundidad":      5,
-	}
-	jsonData, _ := json.Marshal(datos)
-
-	resp, err := http.Post("http://load_balancer:9000/entrenar", "application/json", bytes.NewBuffer(jsonData))
-	
-	precision := 0.0
-	estado := "Completado"
-	nombreWorker := "Desconocido"
-
-	if err != nil {
-		fmt.Println("Falló la conexión con el worker:", err)
-		estado = "Error"
-	} else {
-		defer resp.Body.Close()
-		var resultado map[string]interface{}
-		json.NewDecoder(resp.Body).Decode(&resultado)
-
-		val, ok := resultado["precision_final"].(float64)
-		if !ok {
-			fmt.Println("El worker no mando lo esperado. Llegó:", resultado)
-			precision = 0.0 
-		} else {
-			precision = val
-		}
-
-		if nombre, ok := resultado["worker_id"].(string); ok {
-			nombreWorker = nombre
-		}
-	}
-
-	tareaActualizada := models.Hiperparametro{
-		ID:             uint(id), 
-		Estado:         estado,
-		PrecisionFinal: precision,
-		WorkerAsignado: nombreWorker,
-	}
-
-	canal <- tareaActualizada
+	c.JSON(http.StatusOK, gin.H{"mensaje": "tareas encoladas en Kafka, revisa la tabla en unos segundos"})
 }

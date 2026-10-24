@@ -43,11 +43,15 @@ def registrar_en_consul():
             "Timeout": "5s"
         }
     }
-    try:
-        requests.put(f"{CONSUL_URL}/register", json=payload)
-        print(f"Worker {HOSTNAME} registrado en Consul (gRPC puerto {PORT})")
-    except Exception as e:
-        print("Error registrando en Consul:", e)
+    while True:
+        try:
+            res = requests.put(f"{CONSUL_URL}/register", json=payload)
+            if res.status_code == 200:
+                print(f"Worker {HOSTNAME} registrado en Consul")
+                break
+        except Exception as e:
+            print("Esperando a Consul para registrarse", e)
+        time.sleep(2)
 
 def borrar_de_consul(*args):
     try:
