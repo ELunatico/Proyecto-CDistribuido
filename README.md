@@ -132,34 +132,128 @@ sudo docker run --rm --network host fullstorydev/grpcurl -plaintext -d '{"tasa_a
 
 ---
 
-## Requisitos e Instrucciones de Despliegue
+## Entrega Final (Kubernetes / Minikube, ML Real, mTLS y Observabilidad)
 
-El proyecto cuenta con el script `setup.sh`, el cual verifica si `Docker` y `Docker Compose` están instalados en el sistema Linux; en caso de no encontrarlos, los descarga e instala automáticamente antes de construir y levantar toda la infraestructura.
+El sistema fue migrado a un clúster local de **Kubernetes con Minikube** compactado en solo 2 manifiestos (`k8s/sistema.yaml` y `k8s/observabilidad.yaml`):
 
-1. Clonar el repositorio y entrar al directorio del proyecto.
-2. Otorgar permisos de ejecución al script de automatización:
-   ```bash
-   chmod +x setup.sh
+- **Réplicas (ReplicaSets):** `middleware` (3), `load-balancer` (3), `worker-a` (3), `worker-b` (3) y `worker-c` (3).
+- **Modelos de Machine Learning reales (`scikit-learn`):**
+  - `worker-a` (tag Consul `lineal`): **Regresión Lineal (Ridge)** (`R² ≈ 0.60 – 0.61`).
+  - `worker-b` (tag Consul `polinomial`): **Regresión Polinomial** grados 2–4 (`R² ≈ 0.87 – 0.88`).
+  - `worker-c` (tag Consul `boosting`): **Gradient Boosting** (`R² ≈ 0.85 – 0.95`).
+- **Comunicación segura vía mTLS:** Certificados X.509 generados con `certs.sh` (`MyK8sCA`, `server.crt`, `client.crt`) y montados mediante Kubernetes Secrets (`grpc-server-secret` y `grpc-client-secret`) en `/etc/ssl/certs/grpc`. El canal gRPC entre `load-balancer` y los workers exige autenticación mutua (TLS 1.3).
+- **Service Discovery:** HashiCorp Consul mantiene registrados dinámicamente los 9 pods de workers (`python-worker`) filtrados por etiqueta de modelo (`?passing=true&tag=<modelo>`).
+- **3 Pilares de Observabilidad:**
+  - **Métricas:** **Prometheus** recolectando `/metrics` en los 15 pods de aplicación (`http://localhost:9090`).
+  - **Trazas:** **Jaeger** con OpenTelemetry OTLP (`http://localhost:16686`), propagando `traceparent` entre `middleware` → Kafka → `load-balancer` → gRPC mTLS → workers.
+  - **Logs:** **Promtail** (DaemonSet) + **Loki** + **Grafana** (`http://localhost:3000`, en `Explore → Loki`).
+
+### Despliegue rápido en Windows (Minikube)
+
+1. Iniciar Docker Desktop y levantar Minikube:
+   ```powershell
+   minikube start --driver=docker --cpus=4 --memory=4096
    ```
-3. Ejecutar el script con privilegios de administrador:
-   ```bash
-   sudo bash setup.sh
+2. Generar certificados mTLS, construir/cargar imágenes y aplicar manifiestos:
+   ```powershell
+   .\deploy.ps1
    ```
+3. Verificar que todos los Deployments y ReplicaSets estén arriba (`3/3`):
+   ```powershell
+   kubectl get deployments,replicasets,pods
+   ```
+4. Abrir las interfaces web en `localhost`:
+   ```powershell
+   .\puertos.ps1
+   ```
+
+### Despliegue en Linux (Minikube)
+
+1. Iniciar Minikube con el driver de Docker:
+   ```bash
+   minikube start --driver=docker --cpus=4 --memory=4096
+   ```
+2. Generar los certificados mTLS:
+   ```bash
+   chmod +x certs.sh
+   bash certs.sh
+   ```
+3. Construir y cargar las imágenes en Minikube:
+   ```bash
+   docker build -t middleware:latest ./middleware_go && minikube image load middleware:latest
+   docker build -t load-balancer:latest ./load_balancer_go && minikube image load load-balancer:latest
+   docker build -t worker-a:latest ./worker_a && minikube image load worker-a:latest
+   docker build -t worker-b:latest ./worker_b && minikube image load worker-b:latest
+   docker build -t worker-c:latest ./worker_c && minikube image load worker-c:latest
+   ```
+4. Crear los Secrets mTLS y ConfigMaps, y aplicar los manifiestos de Kubernetes:
+   ```bash
+   kubectl create secret generic grpc-server-secret \
+     --from-file=tls.crt=certs/server.crt --from-file=tls.key=certs/server.key --from-file=ca.crt=certs/ca.crt \
+     --dry-run=client -o yaml | kubectl apply -f -
+
+   kubectl create secret generic grpc-client-secret \
+     --from-file=tls.crt=certs/client.crt --from-file=tls.key=certs/client.key --from-file=ca.crt=certs/ca.crt \
+     --dry-run=client -o yaml | kubectl apply -f -
+
+   kubectl create configmap nginx-config --from-file=nginx.conf=nginx.conf --dry-run=client -o yaml | kubectl apply -f -
+   kubectl create configmap frontend-html --from-file=index.html=frontend/index.html --dry-run=client -o yaml | kubectl apply -f -
+
+   kubectl apply -f k8s/sistema.yaml
+   kubectl apply -f k8s/observabilidad.yaml
+   ```
+5. Verificar réplicas y abrir los port-forwards locales:
+   ```bash
+   kubectl get deployments,replicasets,pods
+   kubectl port-forward svc/nginx-gateway 8080:80 &
+   kubectl port-forward svc/consul 8500:8500 &
+   kubectl port-forward svc/prometheus 9090:9090 &
+   kubectl port-forward svc/jaeger 16686:16686 &
+   kubectl port-forward svc/grafana 3000:3000 &
+   ```
+
+---
+
+## Requisitos e Instrucciones de Despliegue (Docker Compose)
+
+Si deseas levantarlo con Docker Compose en Linux o Windows, genera primero los certificados mTLS (`bash certs.sh`) y después levanta los contenedores:
+
+```bash
+bash certs.sh
+docker compose up -d --build
+```
+
+En Linux también puedes usar el script `setup.sh` (instala Docker si falta):
+
+```bash
+chmod +x certs.sh setup.sh
+bash certs.sh
+sudo bash setup.sh
+```
 
 ### Enlaces de Acceso y Monitoreo Local
-- **Dashboard Principal (Nginx Gateway + Frontend):** `http://localhost`
-- **Panel de Control de Consul (Service Discovery & Health Checks):** `http://localhost:8500`
+- **Dashboard Principal (Nginx Gateway + Frontend):** `http://localhost:8080` *(Minikube vía `puertos.ps1` / `port-forward`)* o `http://localhost` *(Docker Compose)*
+- **API del Middleware (vía Gateway):** `http://localhost:8080/api/` *(Minikube)* o `http://localhost/api/` *(Docker Compose)*
+- **Panel de Control de HashiCorp Consul (Service Discovery & Health Checks):** `http://localhost:8500`
+- **Prometheus (Métricas del sistema):** `http://localhost:9090` (targets en `http://localhost:9090/targets`)
+- **Jaeger UI (Trazas distribuidas OpenTelemetry):** `http://localhost:16686`
+- **Grafana (Logs centralizados en `Explore → Loki`, métricas y trazas):** `http://localhost:3000`
+- **Métricas directas por microservicio:** `/metrics` en `middleware:8080`, `load-balancer:9000` y `worker-a/b/c:8000` *(en Docker Compose accesibles en `http://localhost:8080/metrics` y `http://localhost:9000/metrics`)*
 - **Broker de Apache Kafka:** `localhost:9092`
-- **Endpoint gRPC para pruebas directas (`grpcurl`):** `localhost:50051`
+- **Endpoint gRPC mTLS (Worker A):** `localhost:50051`
+- **Base de Datos PostgreSQL (`churn_db`):** `localhost:5432`
 
 ---
 
 ## Stack Tecnológico
+- **Orquestación de Contenedores:** Kubernetes (Minikube), Docker y Docker Compose
+- **Seguridad:** mTLS (TLS 1.3) con OpenSSL y Kubernetes Secrets
+- **Observabilidad (3 Pilares):** Prometheus (métricas), Jaeger + OpenTelemetry (trazas), Promtail + Loki + Grafana (logs)
 - **Gateway y Proxy Inverso:** Nginx
 - **Mensajería Asíncrona:** Apache Kafka (KRaft) & `segmentio/kafka-go`
-- **Service Discovery:** HashiCorp Consul
+- **Service Discovery:** HashiCorp Consul (ruteo dinámico por tags)
 - **Comunicación RPC:** gRPC & Protocol Buffers (`proto3`)
 - **Orquestación y Balanceo Interno:** Go (Golang), Gin Framework, GORM, Goroutines
-- **Workers de Machine Learning:** Python 3.9, `grpcio`, `grpcio-reflection`, `grpcio-health-checking`
+- **Workers de Machine Learning:** Python 3.9, `scikit-learn`, `numpy`, `grpcio`, `grpcio-reflection`, `grpcio-health-checking`
 - **Base de Datos:** PostgreSQL
-- **Contenerización y Automatización:** Docker, Docker Compose, Bash Scripting
+- **Automatización:** PowerShell & Bash Scripting

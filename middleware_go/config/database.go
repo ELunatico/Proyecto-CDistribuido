@@ -1,7 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"log"
+	"os"
+	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -10,11 +13,21 @@ import (
 var DB *gorm.DB
 
 func ConectarBaseDeDatos() {
-	dsn := "host=db_postgres user=postgres password=root dbname=churn_db port=5432 sslmode=disable TimeZone=America/Mexico_City"
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
-	if err != nil {
-		log.Fatal("Fallo al conectar con la base de datos: \n", err)
+	host := os.Getenv("DB_HOST")
+	if host == "" {
+		host = "db-postgres"
 	}
-	log.Println("Conexión a PostgreSQL.")
-	DB = db
+
+	dsn := fmt.Sprintf("host=%s user=postgres password=root dbname=churn_db port=5432 sslmode=disable TimeZone=America/Mexico_City", host)
+
+	for {
+		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+		if err == nil {
+			log.Println("Conectado a Postgres")
+			DB = db
+			return
+		}
+		log.Println("Esperando Postgres:", err)
+		time.Sleep(3 * time.Second)
+	}
 }

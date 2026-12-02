@@ -2,46 +2,120 @@
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Dashboard Distribuido</title>
+    <title>Dashboard Distribuido ML</title>
 </head>
 <body>
-    <h1>Panel de Control de Workers</h1>
-    <button onclick="IniciarTrabajo()">Mandar tareas a los workers</button>
-    <br><br>
+    <h1>Panel de Control de Workers ML</h1>
+    <button onclick="IniciarTrabajo()">Buscar mejores hiperparámetros (Lineal, Polinomial y Gradient Boosting)</button>
+
+    <h3>Comparación: mejor resultado por modelo</h3>
+    <table border="1" id="resumen">
+        <tr>
+            <th>Modelo ML</th>
+            <th>Mejor Precisión (R²)</th>
+            <th>Mejores Parámetros</th>
+            <th>Pruebas</th>
+            <th>Worker</th>
+        </tr>
+    </table>
+    <p><strong id="mejor">Mejor modelo global: -</strong></p>
+
+    <h3>Historial de entrenamientos</h3>
     <table border="1" id="mitabla">
         <tr>
             <th>ID</th>
+            <th>Modelo ML</th>
+            <th>Parámetros</th>
             <th>Estado</th>
-            <th>Precisión</th>
+            <th>Precisión (R²)</th>
             <th>Worker Asignado</th>
         </tr>
     </table>
 
     <script>
+        function nombreModelo(m) {
+            if (m === "lineal") return "Regresión Lineal (Ridge)";
+            if (m === "polinomial") return "Regresión Polinomial";
+            if (m === "boosting") return "Gradient Boosting";
+            return m || "-";
+        }
+
+        function textoParams(d) {
+            if (d.Modelo === "lineal") return "alpha=" + d.TasaAprendizaje;
+            if (d.Modelo === "polinomial") return "grado=" + d.ProfundidadArbol + ", alpha=" + d.TasaAprendizaje;
+            if (d.Modelo === "boosting") return "lr=" + d.TasaAprendizaje + ", depth=" + d.ProfundidadArbol;
+            return d.TasaAprendizaje + " / " + d.ProfundidadArbol;
+        }
+
         function IniciarTrabajo() {
             fetch('/api/optimizar', { method: 'POST' })
-                .then(res => alert("Se mandaron las tareas al orquestador"));
+                .then(res => alert("Tareas enviadas"));
         }
 
         function traerDatos() {
             fetch('/api/')
                 .then(respuesta => respuesta.json())
                 .then(datos => {
+                    let mejores = {
+                        lineal: { mejor: null, total: 0 },
+                        polinomial: { mejor: null, total: 0 },
+                        boosting: { mejor: null, total: 0 }
+                    };
+                    let mejorGlobal = null;
+
                     let tabla = document.getElementById("mitabla");
-                    tabla.innerHTML = "<tr><th>ID</th><th>Estado</th><th>Precisión</th><th>Worker Asignado</th></tr>";
-                    for (let i = 0; i < datos.length; i++) {
+                    tabla.innerHTML = "<tr><th>ID</th><th>Modelo ML</th><th>Parámetros</th><th>Estado</th><th>Precisión (R²)</th><th>Worker Asignado</th></tr>";
+
+                    for (let i = datos.length - 1; i >= 0; i--) {
+                        let d = datos[i];
+                        if (d.Estado === "Completado") {
+                            if (mejores[d.Modelo]) {
+                                mejores[d.Modelo].total++;
+                                if (!mejores[d.Modelo].mejor || d.PrecisionFinal > mejores[d.Modelo].mejor.PrecisionFinal) {
+                                    mejores[d.Modelo].mejor = d;
+                                }
+                            }
+                            if (!mejorGlobal || d.PrecisionFinal > mejorGlobal.PrecisionFinal) {
+                                mejorGlobal = d;
+                            }
+                        }
                         let fila = "<tr>";
-                        fila += "<td>" + datos[i].ID + "</td>";
-                        fila += "<td>" + datos[i].Estado + "</td>";
-                        fila += "<td>" + datos[i].PrecisionFinal + "</td>";
-                        fila += "<td>" + datos[i].WorkerAsignado + "</td>";
+                        fila += "<td>" + d.ID + "</td>";
+                        fila += "<td>" + nombreModelo(d.Modelo) + "</td>";
+                        fila += "<td>" + textoParams(d) + "</td>";
+                        fila += "<td>" + d.Estado + "</td>";
+                        fila += "<td>" + d.PrecisionFinal + "</td>";
+                        fila += "<td>" + d.WorkerAsignado + "</td>";
                         fila += "</tr>";
                         tabla.innerHTML += fila;
                     }
+
+                    let resumen = document.getElementById("resumen");
+                    resumen.innerHTML = "<tr><th>Modelo ML</th><th>Mejor Precisión (R²)</th><th>Mejores Parámetros</th><th>Pruebas</th><th>Worker</th></tr>";
+                    for (let clave of ["lineal", "polinomial", "boosting"]) {
+                        let info = mejores[clave];
+                        let m = info.mejor;
+                        let fila = "<tr>";
+                        fila += "<td>" + nombreModelo(clave) + "</td>";
+                        fila += "<td>" + (m ? m.PrecisionFinal : "-") + "</td>";
+                        fila += "<td>" + (m ? textoParams(m) : "-") + "</td>";
+                        fila += "<td>" + info.total + "</td>";
+                        fila += "<td>" + (m ? m.WorkerAsignado : "-") + "</td>";
+                        fila += "</tr>";
+                        resumen.innerHTML += fila;
+                    }
+
+                    if (mejorGlobal) {
+                        document.getElementById("mejor").innerText =
+                            "Mejor modelo global: " + nombreModelo(mejorGlobal.Modelo) +
+                            " | R² = " + mejorGlobal.PrecisionFinal +
+                            " (" + textoParams(mejorGlobal) + ")";
+                    }
                 })
-                .catch(error => console.log("Todavía no hay datos o el server está apagado"));
+                .catch(error => console.log("Sin datos"));
         }
 
+        traerDatos();
         setInterval(traerDatos, 3000);
     </script>
 </body>

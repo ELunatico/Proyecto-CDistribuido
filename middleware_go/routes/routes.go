@@ -2,8 +2,9 @@ package routes
 
 import (
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"monolito-go/controllers" 
+	"monolito-go/controllers"
 )
 
 func ConfigurarRutas() *gin.Engine {
@@ -23,8 +24,8 @@ func ConfigurarRutas() *gin.Engine {
 	})
 
 	router.GET("/", controllers.VerDashboard)
-
 	router.POST("/optimizar", controllers.IniciarOptimizacion)
+	router.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	return router
 }
